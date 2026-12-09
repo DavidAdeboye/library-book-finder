@@ -231,10 +231,10 @@ var scMode="ret",scMat="",scShelf="",scSet={},scLog=[],camObj=null,camLast="",ca
 async function refreshSettings(){try{var r=await supabaseClient.rpc("my_telegram");if(!r.error&&r.data&&r.data.length){mySet=r.data[0];mySet._uid=authUser.id}}catch(e){}}
 var _load5=loadLibraryData;
 loadLibraryData=async function(){await _load5();
-  if(role==="student"&&authUser){
+  if((role==="student"||role==="lib")&&authUser){
     if(mySet&&mySet._uid!==authUser.id){mySet=null;recRows=null}
     if(!mySet)await refreshSettings();
-    try{var rr=await supabaseClient.rpc("recommend_books",{p_limit:6});recRows=rr.error?[]:(rr.data||[])}catch(e){recRows=[]}
+    if(role==="student"){try{var rr=await supabaseClient.rpc("recommend_books",{p_limit:6});recRows=rr.error?[]:(rr.data||[])}catch(e){recRows=[]}}
     render()}};
 
 /* ---- Telegram notifications (sent by the 'telegram' edge function) ---- */
@@ -254,7 +254,7 @@ saveBook=async function(id,g){await _sb(id,g);
   if(!id){var nb=books.filter(function(b){return b.title===g.title&&b.shelf===g.shelf})[0];if(nb)notifyBook(nb.id,"added")}};
 
 function tgCard(){if(!mySet)return"";
-  if(mySet.linked)return'<div class="card"><h3>Telegram alerts: on</h3><p class="meta" style="margin:0">You get a message when a book you reserved is ready, or when a book that matches your reading arrives.</p></div>';
+  if(mySet.linked)return'<div class="card"><h3>Telegram: connected</h3><p class="meta" style="margin:0">'+(role==="lib"?"Send /help to the bot to manage the library from Telegram.":"You get a message when a book you reserved is ready, or when a book that matches your reading arrives.")+'</p></div>';
   return'<div class="card"><h3>Get alerts on Telegram</h3><p class="meta">Free. Tap Connect, press Start in Telegram, then come back and tap Done.</p><button class="b p" style="margin:0 8px 0 0" data-act="tgopen">Connect Telegram</button><button class="b" style="margin:0" data-act="tglink">Done, I pressed Start</button></div>'}
 
 /* ---- recommendations ---- */
@@ -328,8 +328,9 @@ async function stopCam(){try{if(camObj){await camObj.stop();camObj.clear()}}catc
 LT=function(){return[["books","Books"],["scan","Scan desk"],["loans","Borrowers"],["fines","Fines"],["reqs","Requests ("+openReqs().length+")"],["ret","Returns ("+nPendingRet()+")"],["pick","Borrow requests ("+pickups.filter(function(x){return x.s==="pending"||x.s==="ready"}).length+")"],["dem","Demand"],["add","Add / import"],["stock","Stock-take"],["log","History"]]};
 var _lib5=librarian;
 librarian=function(){
-  if(tab==="scan")return'<h1>Librarian desk</h1><p class="sub">Scan copy barcodes to return, issue or audit a shelf.</p>'+tabs(LT())+scanTab();
+  if(tab==="scan")return'<h1>Librarian desk</h1><p class="sub">Scan copy barcodes to return, issue or audit a shelf.</p>'+tabs(LT())+tgCard()+scanTab();
   var o=_lib5();if(tab==="ret"||tab==="pick"||tab==="dem")return o;
+  if(tab==="books")o=o.replace('<div class="stats">',tgCard()+'<div class="stats">');
   return o.replace('<button class="tab" data-tab="ret">','<button class="tab" data-tab="scan">Scan desk</button><button class="tab" data-tab="ret">')};
 
 var _render5=render;
