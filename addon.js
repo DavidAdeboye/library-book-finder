@@ -1,0 +1,131 @@
+(function(){var st=document.createElement("style");st.textContent=".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}\n.grid .card{margin:0;cursor:pointer;transition:border-color .15s,transform .15s}\n.grid .card:hover{border-color:#9fb5c8;transform:translateY(-1px)}\n.sheet-bg{position:fixed;inset:0;background:rgba(20,35,48,.45);z-index:20;display:flex;align-items:flex-end;justify-content:center}\n.sheet{background:#fff;width:100%;max-width:560px;max-height:88vh;overflow:auto;border-radius:16px 16px 0 0;padding:22px 22px calc(22px + env(safe-area-inset-bottom,0px))}\n@media(min-width:760px){.sheet-bg{align-items:center}.sheet{border-radius:16px}}\n.lnk{border:0;background:none;color:#365a78;font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:0}";document.head.appendChild(st);if(!document.getElementById("sheet")){var d=document.createElement("div");d.id="sheet";document.body.appendChild(d)}})();
+var openId=null,prof=null,names={},pickups=[],demand=[],smart=true,smartRows=null,smartT=null,consent=null;
+try{consent=localStorage.getItem("lbf_consent")}catch(e){}
+function er(x){toast(x.message||"Something went wrong")}
+function askConsent(){consent=confirm("Study consent: with your permission the library records your search words, the results shown and the books you request, anonymously, to improve search (Nigeria Data Protection Act 2023). OK = allow, Cancel = do not record.")?"yes":"no";try{localStorage.setItem("lbf_consent",consent)}catch(e){}}
+function logEv(o){if(consent!=="yes"||!authUser)return;supabaseClient.from("search_events").insert(o).then(function(){})}
+async function embedText(t){var r=await supabaseClient.functions.invoke("quick-task",{body:{text:t}});if(r.error)throw r.error;return r.data.embedding}
+async function embedBook(id,g){var t=[g.title,g.author,g.cat,(g.tags||[]).join(" "),g.desc].filter(Boolean).join(". ");var r=await supabaseClient.from("books").update({embedding:JSON.stringify(await embedText(t))}).eq("id",id);if(r.error)throw r.error}
+async function reembedAll(){for(var i=0;i<books.length;i++){var b=books[i];await embedBook(b.id,{title:b.title,author:b.author,cat:b.cat,tags:b.course_tags,desc:b.description});if(i%5===4)toast("Indexed "+(i+1)+" of "+books.length)}toast("Search index rebuilt")}
+async function runSmart(){var s=q.trim();if(!s){smartRows=null;fillList();return}
+  try{var r=await supabaseClient.rpc("search_books",{p_query:s,p_embedding:JSON.stringify(await embedText(s)),p_mode:"hybrid_avail",p_limit:10});if(r.error)throw r.error;
+    if(s!==q.trim())return;smartRows=r.data;logEv({mode:"hybrid_avail",query:s,result_ids:smartRows.map(function(x){return x.book_id})})}
+  catch(x){smartRows=null;toast("Smart search unavailable, showing classic results")}fillList()}
+
+/* data: merge the extra columns, requests and names after every reload */
+var _load=loadLibraryData;
+loadLibraryData=async function(){await _load();
+  try{var r=await Promise.all([supabaseClient.from("book_copies").select("id,held_until"),supabaseClient.from("books").select("id,e_link,course_tags,description").eq("active",true),
+      supabaseClient.from("pickup_requests").select("id,status,hold_until,profiles!pickup_requests_student_id_fkey(matric_number),pickup_items(book_id,copy_id)").order("created_at",{ascending:false}).limit(150)]);
+    var hold={},ex={},now=new Date();
+    if(!r[0].error)r[0].data.forEach(function(c){hold[c.id]=!!(c.held_until&&new Date(c.held_until)>now)});
+    if(!r[1].error)r[1].data.forEach(function(b){ex[b.id]=b});
+    books.forEach(function(b){var e=ex[b.id]||{};b.e_link=e.e_link||"";b.course_tags=e.course_tags||[];b.description=e.description||"";b.copies.forEach(function(c){c.held=!!hold[c.id]})});
+    if(!r[2].error)pickups=r[2].data.map(function(x){return{id:x.id,s:x.status,until:x.hold_until,m:x.profiles?.matric_number||"",items:x.pickup_items||[]}});
+    if(role==="lib"){var p=await supabaseClient.from("profiles").select("matric_number,full_name").eq("role","student");if(!p.error){names={};p.data.forEach(function(x){names[x.matric_number]=x.full_name})}
+      var d=await supabaseClient.rpc("demand_report");if(!d.error)demand=d.data||[]}
+  }catch(e){console.warn(e)}render()};
+
+function isA(c){return c.st==="available"&&!c.held}
+function bTitle(id){var b=getB(id);return b?b.title:"Book"}
+function activeReq(m){return pickups.filter(function(x){return x.m===m&&(x.s==="pending"||x.s==="ready")&&new Date(x.until)>new Date()})}
+function slots(m){var n=loansOf(m).length;activeReq(m).forEach(function(x){n+=x.items.length});return MAXB-n}
+function whyNot(b){
+  if(b.ref)return"Reference books are used inside the library.";
+  if(loansOf(me).some(function(x){return days(x[1].due)<0}))return"Return your overdue book first.";
+  if(unpaid(me)>0)return"Clear your fines at the desk first.";
+  if(loansOf(me).some(function(x){return x[0].id===b.id})||activeReq(me).some(function(x){return x.items.some(function(i){return i.book_id===b.id})}))return"You already have or requested this book.";
+  if(slots(me)<1)return"Limit reached: "+MAXB+" books at a time (borrowed + requested).";return""}
+function availBadge(b){var a=nAvail(b);if(b.ref)return'<span class="badge wn">Reference only</span>';return a>0?'<span class="badge ok">Available · '+a+' of '+b.copies.length+'</span>':'<span class="badge no">All copies borrowed</span>'}
+function bookCard(b,sub){return'<div class="card" data-open="'+b.id+'" role="button" tabindex="0">'+hd(b)+availBadge(b)+(sub?'<div class="meta" style="margin-top:10px">Try instead: <b>'+esc(sub.title)+'</b></div>':"")+'</div>'}
+function mlink(m){return'<button class="lnk" data-prof="'+esc(m)+'">'+(names[m]?esc(names[m])+" · ":"")+esc(m)+'</button>'}
+function linkify(s){return s.replace(/(Student |requested by |borrowed by | · )(\d{9})(?=<|,)/g,function(_,p,m){return p+mlink(m)})}
+
+function render(){var h="";document.body.dataset.role=role?(role==="student"?"s":"l"):"";$("who").textContent=role?(role==="student"?"Student":"Librarian desk"):"";
+  if(!role)h=landing();else h='<div class="top"><span class="role">'+(role==="student"?"Signed in as "+esc(me):"Librarian: "+esc(staff))+'</span><button class="b" style="margin:0" data-act="out">Switch user</button></div>'+(role==="student"?student():(prof?profilePage(prof):librarian()));
+  $("app").innerHTML=h;if(role==="student"&&tab==="find")fillList();if(role==="lib"&&tab==="loans"&&!prof)fillLoans();showSheet()}
+
+/* STUDENT: grid + detail sheet */
+var _stu=student;
+student=function(){var h=_stu();
+  h=h.replace(/<p class="sub">Check availability[^<]*<\/p>/,'<p class="sub">Tap a book to see details and request it. You can request '+Math.max(slots(me),0)+' more (limit '+MAXB+', borrowed + requested).</p>');
+  h=h.replace('<input id="q" type="search" placeholder="Search by title, author or ISBN"','<div class="row"><button class="chip'+(smart?" on":"")+'" data-sm="1">Smart search</button><button class="chip'+(smart?"":" on")+'" data-sm="0">Classic</button></div><input id="q" type="search" placeholder="'+(smart?"Search by course or topic, e.g. CSC 333 research methods":"Search by title, author or ISBN")+'"');
+  if(tab==="mine"){var a=activeReq(me);h=h.replace('<h2>Books I have borrowed</h2>','<h2>My borrow requests</h2>'+(a.length?a.map(function(x){return'<div class="card"><h3>'+x.items.map(function(i){return esc(bTitle(i.book_id))}).join(", ")+'</h3><span class="badge '+(x.s==="ready"?"ok":"wn")+'">'+(x.s==="ready"?"Ready: collect it":"Waiting for the librarian")+' · held until '+new Date(x.until).toLocaleString()+'</span><div><button class="b d" data-act="pcancel" data-id="'+x.id+'">Cancel request</button></div></div>'}).join(""):'<div class="empty">No active requests. Tap a book to request it.</div>')+'<h2>Books I have borrowed</h2>')}
+  return h};
+function fillList(){var l=$("list");if(!l)return;var s=q.trim().toLowerCase();
+  if(!books.length){l.innerHTML='<div class="empty">The catalogue is empty. Ask the librarian to add books.</div>';return}
+  function pf(b){if(cat&&b.cat!==cat)return false;if(st==="avail"&&nAvail(b)<1)return false;if(st==="out"&&nAvail(b)>0)return false;return true}
+  var out=(smart&&s&&smartRows)?smartRows.map(function(r){return getB(r.book_id)}).filter(Boolean).filter(pf):books.filter(function(b){return(!s||(b.title+" "+b.author+" "+(b.isbn||"")+" "+(b.course_tags||[]).join(" ")).toLowerCase().indexOf(s)>-1)&&pf(b)});
+  if(!out.length){l.innerHTML='<div class="empty">No book found. Try another word, or use <b>Request a book</b>.</div>';return}
+  var sub=null;if(smart&&s&&smartRows&&!out[0].ref&&nAvail(out[0])<1)sub=out.slice(1).filter(function(b){return!b.ref&&nAvail(b)>0})[0]||null;
+  l.innerHTML='<div class="grid">'+out.map(function(b,i){return bookCard(b,i===0?sub:null)}).join("")+'</div>'}
+function showSheet(){var s=$("sheet"),b=openId&&getB(openId);if(!b||role!=="student"){s.innerHTML="";return}
+  var a=nAvail(b),why=whyNot(b),due=b.copies.filter(function(c){return c.st==="borrowed"}).map(function(c){return c.due}).sort()[0],
+  h='<div class="sheet-bg" data-close="1"><div class="sheet" role="dialog">'+hd(b)+availBadge(b)+'<p class="meta">'+(b.ref?"Use it inside the library.":a>0?"Collect it from shelf "+esc(b.shelf)+". Your copy is held for 24 hours after you request it.":due?"Next copy back by "+fmt(due)+".":"No copy on the shelf.")+'</p>';
+  if(!b.ref){if(a>0)h+='<button class="b p" data-act="rborrow" data-id="'+b.id+'"'+(why?" disabled":"")+'>Request to borrow</button>'+(why?'<p class="meta">'+esc(why)+'</p>':'<p class="meta">You can request '+Math.max(slots(me),0)+' more book(s).</p>');
+    else if(b.res.indexOf(me)>-1)h+='<span class="badge wn">You are in the queue</span>';else h+='<button class="b p" data-act="res" data-id="'+b.id+'">Reserve (join the queue)</button>';
+    if(a>0)h+='<button class="b" data-act="flag" data-id="'+b.id+'">Not on the shelf?</button>'}
+  if(b.e_link&&/^https:\/\//.test(b.e_link))h+='<p><a class="badge ok" href="'+esc(b.e_link)+'" target="_blank" rel="noopener">Free e-copy: no trip needed</a></p>';
+  s.innerHTML=h+'<div><button class="b" data-act="sclose">Close</button></div></div></div>'}
+
+/* LIBRARIAN: new tabs, clickable students, forms with course tags */
+function LT(){return[["books","Books"],["loans","Borrowers"],["fines","Fines"],["reqs","Requests ("+openReqs().length+")"],["pick","Borrow requests ("+pickups.filter(function(x){return x.s==="pending"||x.s==="ready"}).length+")"],["dem","Demand"],["add","Add / import"],["stock","Stock-take"],["log","History"]]}
+var _lib=librarian;
+librarian=function(){
+  if(tab==="pick"||tab==="dem")return'<h1>Librarian desk</h1><p class="sub">Every action here is written to the history log.</p>'+tabs(LT())+(tab==="pick"?pickTab():demTab());
+  var np=pickups.filter(function(x){return x.s==="pending"||x.s==="ready"}).length;
+  return linkify(_lib()).replace(/<button class="tab( on)?" data-tab="add">/,'<button class="tab" data-tab="pick">Borrow requests ('+np+')</button><button class="tab" data-tab="dem">Demand</button>$&')};
+var _fl=fillLoans;fillLoans=function(){_fl();var l=$("loanlist");if(l)l.innerHTML=linkify(l.innerHTML)};
+var _bf=bookForm;bookForm=function(p,b,act,txt,edit){b=b||{};return _bf(p,b,act,txt,edit).replace('</select></div></div><button','</select></div>'+fld(p+"k","Course tags (comma-separated, e.g. CSC 333)",(b.course_tags||[]).join(", "))+fld(p+"d","Short description / topics",b.description)+fld(p+"l","Free e-copy link (https://...)",b.e_link)+'</div><button')};
+var _rf=readForm;readForm=function(p){var g=_rf(p);g.tags=$(p+"k").value.split(",").map(function(x){return x.trim()}).filter(Boolean);g.desc=$(p+"d").value.trim();g.link=$(p+"l").value.trim();return g};
+async function saveBook(id,g){var f={title:g.title,author:g.author,edition:g.edition||null,isbn:g.isbn||null,subject:g.cat,shelf_code:g.shelf,is_reference:g.ref,course_tags:g.tags,description:g.desc||null,e_link:/^https:\/\//.test(g.link)?g.link:null},bid=id,have=0;
+  if(id){var r=await supabaseClient.from("books").update(f).eq("id",id);if(r.error)throw r.error;have=getB(id).copies.length}
+  else{f.created_by=authUser.id;var r2=await supabaseClient.from("books").insert(f).select("id").single();if(r2.error)throw r2.error;bid=r2.data.id}
+  if(g.n>0){var rows=[];for(var i=0;i<g.n;i++)rows.push({book_id:bid,copy_label:g.shelf+"-"+("0"+(have+i+1)).slice(-2)});var c=await supabaseClient.from("book_copies").insert(rows);if(c.error)throw c.error}
+  try{await embedBook(bid,g)}catch(x){toast("Saved, but the search index failed: "+x.message)}await loadLibraryData()}
+function pickTab(){var act=pickups.filter(function(x){return x.s==="pending"||x.s==="ready"});
+  return act.length?act.map(pickCard).join(""):'<div class="empty">No borrow requests.</div>'}
+function pickCard(x){var exp=new Date(x.until)<new Date();
+  return'<div class="card"><h3>'+mlink(x.m)+'</h3><div class="meta">'+x.items.map(function(i){var b=getB(i.book_id),c=b&&b.copies.filter(function(k){return k.id===i.copy_id})[0];return'<span>'+esc(bTitle(i.book_id))+(c?" ("+esc(c.no)+")":"")+'</span>'}).join("")+'</div><span class="badge '+(exp?"no":x.s==="ready"?"ok":"wn")+'">'+(exp?"Hold expired":x.s==="ready"?"Ready":"Pending")+' · until '+new Date(x.until).toLocaleString()+'</span><div>'+(x.s==="pending"&&!exp?'<button class="b" data-act="pready" data-id="'+x.id+'">Mark ready</button>':"")+(exp?"":'<button class="b p" data-act="pcollect" data-id="'+x.id+'">Collected: issue all</button>')+'<button class="b d" data-act="pcancel" data-id="'+x.id+'">Cancel and release</button></div></div>'}
+function demTab(){var fl=demand.filter(function(d){return d.flags>0}).length,sh=demand.filter(function(d){return d.on_shelf>0}).length;
+  return'<div class="stats"><div class="stat"><b>'+fl+'</b>titles flagged not on shelf</div><div class="stat"><b>'+(sh?Math.round(fl/sh*100):0)+'%</b>catalogue vs shelf mismatch</div></div><div class="card"><h3>Course enrolment</h3><p class="meta">Matches the course tags on books (e.g. CSC 333).</p><div class="g2">'+fld("dc","Course code","")+fld("de","Students enrolled","",'type="number" min="0"')+'</div><button class="b p" data-act="csave">Save</button><button class="b" data-act="reembed">Rebuild search index</button></div><h2>Buy first (students + waitlist per copy)</h2>'+
+  demand.slice(0,30).map(function(d){return'<div class="card"><h3>'+esc(d.title)+'</h3><div class="meta"><span>'+d.copies+' copies</span><span>'+d.on_shelf+' on shelf</span><span>'+d.waitlist+' waiting</span><span>'+d.enrolled+' enrolled</span><span><b>'+d.pressure+' per copy</b></span></div>'+(d.flags?'<span class="badge no">'+d.flags+' not-on-shelf report(s)</span><button class="b" data-act="rflag" data-id="'+d.book_id+'">Shelf checked</button>':"")+'</div>'}).join("")}
+function profilePage(m){var l=loansOf(m),hist=loans.filter(function(x){return x.m===m&&x.s!=="active"}),mf=fines.filter(function(f){return f.m===m}),pk=pickups.filter(function(x){return x.m===m&&(x.s==="pending"||x.s==="ready")}),mq=reqs.filter(function(r){return r.m===m}),mr=books.filter(function(b){return b.res.indexOf(m)>-1}),od=l.filter(function(x){return days(x[1].due)<0}).length;
+  function sec(t,a,f){return'<h2>'+t+'</h2>'+(a.length?a.map(f).join(""):'<div class="empty">None.</div>')}
+  return'<button class="b" style="margin:0 0 18px" data-act="pback">← Back to desk</button><h1>'+esc(names[m]||"Student")+'</h1><p class="sub">Matric number '+esc(m)+'</p><div class="stats"><div class="stat"><b>'+l.length+'</b>borrowed now</div><div class="stat"><b>'+od+'</b>overdue</div><div class="stat"><b>'+hist.length+'</b>returned</div><div class="stat"><b>'+naira(unpaid(m))+'</b>unpaid fines</div></div>'+(od||unpaid(m)>0?al("no","Cannot borrow",od?"Has an overdue book.":"Has unpaid fines."):"")+
+  sec("Borrow requests",pk,pickCard)+
+  sec("Currently borrowed",l,function(x){var d=days(x[1].due);return'<div class="card"><h3>'+esc(x[0].title)+'</h3><div class="meta">Copy '+esc(x[1].no)+'</div><span class="badge '+(d<0?"no":d<=3?"wn":"ok")+'">'+(d<0?"Overdue since ":"Due ")+fmt(x[1].due)+'</span></div>'})+
+  sec("Returned",hist,function(x){return'<div class="card"><h3>'+esc(x.title)+'</h3><div class="meta"><span>Borrowed '+fmtd(x.issued)+'</span></div>'+loanBadge(x)+'</div>'})+
+  sec("Fines",mf,function(f){return'<div class="card"><h3>'+naira(f.amt)+'</h3><div class="meta">'+esc(f.note)+'</div><span class="badge '+(f.paid?"ok":"no")+'">'+(f.paid?"Paid":"Unpaid")+'</span>'+(f.paid?"":'<div><button class="b p" data-act="pay" data-id="'+f.id+'">Mark as paid</button></div>')+'</div>'})+
+  sec("Reservations",mr,function(b){return'<div class="card"><h3>'+esc(b.title)+'</h3><div class="meta">Queue place '+(b.res.indexOf(m)+1)+'</div></div>'})+
+  sec("Book requests",mq,function(r){return'<div class="card"><h3>'+esc(r.t)+'</h3><div class="meta">'+(r.a?esc(r.a)+" · ":"")+(r.s==="open"?"Waiting":"Handled")+'</div>'+(r.s==="open"?'<button class="b p" data-act="dis" data-id="'+r.id+'">Accept and mark as handled</button>':"")+'</div>'})}
+
+/* EVENTS */
+window.addEventListener("click",function(e){var t=e.target.closest("button");if(!t)return;var a=t.dataset.act;
+  if(a==="out"){prof=null;openId=null}
+  if(a==="rsend"&&reqs.filter(function(r){return r.m===me&&r.s==="open"}).length>=3){e.stopImmediatePropagation();toast("You have 3 open requests. Wait for the librarian.");return}
+  if(a!=="esave"&&a!=="addb")return;e.stopImmediatePropagation();
+  var g=readForm(a==="esave"?"e":"n");if(!g.title||!g.shelf){toast("Title and shelf code are required");return}if(a==="addb"&&g.n<1){toast("Enter the number of copies");return}
+  saveBook(a==="esave"?t.dataset.id:null,g).then(function(){editId=null;if(a==="addb")tab="books";render();toast("Book saved")}).catch(er)},true);
+document.addEventListener("input",function(e){if(e.target.id==="q"){clearTimeout(smartT);smartT=setTimeout(function(){if(smart)runSmart();else if(q.trim())logEv({mode:"classic",query:q.trim()})},500)}});
+document.addEventListener("click",function(e){var t=e.target.closest("button"),a=t&&t.dataset.act,id=t&&t.dataset.id,b=id?getB(id):null;
+  var c=e.target.closest("[data-close]");if(c&&e.target===c){openId=null;showSheet();return}
+  var o=e.target.closest("[data-open]");if(o&&!t&&!e.target.closest("a")){openId=o.dataset.open;showSheet();return}
+  if(!t)return;
+  if(t.dataset.sm){smart=t.dataset.sm==="1";if(consent===null)askConsent();render();if(smart&&q.trim())runSmart();return}
+  if(t.dataset.prof){prof=t.dataset.prof;openId=null;render();window.scrollTo(0,0);return}
+  if(a==="sclose"){openId=null;showSheet()}
+  else if(a==="pback"){prof=null;render()}
+  else if(a==="res"&&b)logEv({action:"reserve",clicked_book:b.id,mode:smart?"hybrid_avail":"classic",query:q.trim()});
+  else if(a==="rborrow"&&b){var w=whyNot(b);if(w){toast(w);return}logEv({action:"request",clicked_book:b.id,mode:smart?"hybrid_avail":"classic",query:q.trim()});
+    dbRpc("create_pickup",{p_book_ids:[b.id]}).then(function(){openId=null;showSheet();toast("Requested. Held for you for 24 hours.")}).catch(er)}
+  else if(a==="flag"&&b)dbRpc("flag_not_on_shelf",{p_book_id:b.id}).then(function(){toast("Thanks. The librarian will check the shelf.")}).catch(er);
+  else if(a==="pcancel")dbRpc("cancel_pickup",{p_id:id}).then(function(){toast("Request cancelled")}).catch(er);
+  else if(a==="pready")dbRpc("set_pickup_ready",{p_id:id}).then(function(){toast("Marked ready")}).catch(er);
+  else if(a==="pcollect")dbRpc("collect_pickup",{p_id:id}).then(function(){toast("Books issued to student")}).catch(er);
+  else if(a==="rflag")dbRpc("resolve_flags",{p_book_id:id}).then(function(){toast("Flags cleared")}).catch(er);
+  else if(a==="reembed")reembedAll().catch(er);
+  else if(a==="csave"){var cc=$("dc").value.trim().toUpperCase(),en=parseInt($("de").value,10);if(!cc||isNaN(en)||en<0){toast("Enter course code and enrolment");return}
+    supabaseClient.from("course_demand").upsert({course_code:cc,enrolled:en}).then(function(r){if(r.error)throw r.error;return loadLibraryData()}).then(function(){toast("Enrolment saved")}).catch(er)}
+});
+render();
