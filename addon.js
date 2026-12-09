@@ -128,4 +128,98 @@ document.addEventListener("click",function(e){var t=e.target.closest("button"),a
   else if(a==="csave"){var cc=$("dc").value.trim().toUpperCase(),en=parseInt($("de").value,10);if(!cc||isNaN(en)||en<0){toast("Enter course code and enrolment");return}
     supabaseClient.from("course_demand").upsert({course_code:cc,enrolled:en}).then(function(r){if(r.error)throw r.error;return loadLibraryData()}).then(function(){toast("Enrolment saved")}).catch(er)}
 });
+
+/* ===== v2 additions ===== */
+
+/* 1. consent prompt right after student sign-in + load analytics on Demand tab */
+var _render2=render;
+render=function(){_render2();
+  if(role==="student"&&consent===null)setTimeout(function(){if(consent===null)askConsent()},400);
+  if(role==="lib"&&tab==="dem"&&!prof)loadSearchStats()};
+
+/* 2. estimated wait when every copy is out */
+function waitText(b){
+  var dues=b.copies.filter(function(c){return c.st==="borrowed"&&c.due}).map(function(c){return c.due}).sort();
+  if(!dues.length)return"";
+  var pos=b.res.indexOf(me)>-1?b.res.indexOf(me)+1:b.res.length+1;
+  var wave=Math.floor((pos-1)/dues.length),due=dues[(pos-1)%dues.length];
+  var d=new Date(due+"T00:00:00"),t=new Date();t.setHours(0,0,0,0);
+  if(d<t)d=new Date(t);
+  d.setDate(d.getDate()+wave*LOAN);
+  return"Estimated wait: about "+Math.max(Math.round((d-t)/864e5),0)+" day(s) (around "+d.toLocaleDateString(undefined,{day:"numeric",month:"short"})+") for place "+pos+" in the queue."}
+var _ss2=showSheet;
+showSheet=function(){_ss2();var b=openId&&getB(openId);
+  if(!b||role!=="student"||b.ref||nAvail(b)>0)return;
+  var m=document.querySelector("#sheet .sheet p.meta"),w=waitText(b);
+  if(m&&w)m.insertAdjacentHTML("afterend",'<p class="meta"><b>'+esc(w)+'</b></p>')};
+
+/* 3. placeholder: paste an assignment question */
+var _stu3=student;
+student=function(){return _stu3().replace(/placeholder="Search by course or topic[^"]*"/,'placeholder="Type a topic or course code, or paste your assignment question"')};
+
+/* 4. smart vs classic stats for the librarian */
+async function loadSearchStats(){var el=$("sq");if(!el)return;
+  try{var r=await supabaseClient.from("search_events").select("mode,query,action").limit(1000);
+    if(r.error)throw r.error;
+    var rows=r.data||[],top={},m={};
+    rows.forEach(function(x){var k=x.mode||"?";m[k]=m[k]||{s:0,r:0};
+      if(x.action==="request")m[k].r++;
+      else if(!x.action){m[k].s++;var qq=(x.query||"").trim().toLowerCase();if(qq)top[qq]=(top[qq]||0)+1}});
+    var tl=Object.keys(top).sort(function(a,b){return top[b]-top[a]}).slice(0,10);
+    var h=Object.keys(m).map(function(k){var o=m[k];return'<div class="card"><h3>'+(k==="classic"?"Classic search":"Smart search")+'</h3><div class="meta"><span>'+o.s+' searches</span><span>'+o.r+' requests</span><span><b>'+(o.s?Math.round(o.r/o.s*100):0)+'% led to a borrow request</b></span></div></div>'}).join("");
+    h+=tl.length?'<div class="card"><h3>Top searches</h3><div class="meta">'+tl.map(function(k){return'<span>'+esc(k)+' ('+top[k]+')</span>'}).join("")+'</div></div>':'<div class="empty">No consented searches logged yet.</div>';
+    el.innerHTML=h}catch(x){el.innerHTML='<div class="empty">Search analytics are not available for this account.</div>'}}
+var _dt=demTab;
+demTab=function(){return _dt()+'<h2>Smart vs classic search (from consented logs)</h2><div id="sq"><div class="empty">Loading…</div></div>'};
+
+/* ===== v3: student marks a book as returned, librarian confirms or rejects ===== */
+(function(){var s=document.createElement("style");s.textContent=".lrow .hd{align-items:center}.lrow .badge{margin:0}.lrow .acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}.lrow .acts button.b{margin:0}.lrow .acts .meta{margin:0}.lrow .al{margin:14px 0 0}.lrow .meta span+span:before{content:'·';margin-right:12px}";(document.head||document.documentElement).appendChild(s)})();
+
+var retReqs=[];
+var _load3=loadLibraryData;
+loadLibraryData=async function(){await _load3();
+  try{var r=await supabaseClient.from("return_requests").select("id,loan_id,status,note,created_at,profiles!return_requests_student_id_fkey(matric_number)").order("created_at",{ascending:false}).limit(200);
+    if(!r.error)retReqs=r.data.map(function(x){return{id:x.id,loan:x.loan_id,s:x.status,note:x.note||"",t:x.created_at,m:x.profiles?.matric_number||""}});
+    else console.warn(r.error)}catch(e){console.warn(e)}
+  render()};
+function pendingRet(id){return retReqs.filter(function(r){return r.loan===id&&r.s==="pending"})[0]}
+function rejectedRet(id){var l=retReqs.filter(function(r){return r.loan===id})[0];return l&&l.s==="rejected"?l:null}
+function nPendingRet(){return retReqs.filter(function(r){return r.s==="pending"}).length}
+
+/* student: cleaner borrowed list with "I have returned it" */
+function loanRow(x){var b=x[0],c=x[1],d=days(c.due),late=d<0,pr=c.loanId&&pendingRet(c.loanId),rj=c.loanId&&rejectedRet(c.loanId),
+  canRenew=!late&&!c.ren&&!b.res.length&&!pr,
+  why=late?"Overdue books cannot be renewed.":c.ren?"Already renewed once.":b.res.length?"Another student has reserved it.":"";
+  var badge=pr?'<span class="badge wn">Return sent · waiting for the librarian</span>':'<span class="badge '+(late?"no":d<=3?"wn":"ok")+'">'+(late?"Overdue since ":"Due back ")+fmt(c.due)+'</span>';
+  var h='<div class="card lrow"><div class="hd"><div><h3>'+esc(b.title)+'</h3><div class="meta"><span>Copy '+esc(c.no)+'</span><span>Due '+fmt(c.due)+'</span></div></div>'+badge+'</div>';
+  if(rj&&!pr)h+=al("wn","Return not confirmed",rj.note||"The librarian could not find this book. Take it to the desk.");
+  if(pr)h+='<div class="acts"><span class="meta">The librarian will confirm when they see the book.'+(late?" The fine keeps counting until then.":"")+'</span></div>';
+  else h+='<div class="acts">'+(c.loanId?'<button class="b p" data-act="rreq" data-loan="'+c.loanId+'">I have returned it</button>':"")+'<button class="b" data-act="renew" data-id="'+b.id+'" data-no="'+esc(c.no)+'"'+(canRenew?"":" disabled")+'>Renew</button>'+(canRenew||!why?"":'<span class="meta">'+why+'</span>')+'</div>';
+  return h+'</div>'}
+var _stu4=student;
+student=function(){var h=_stu4();if(tab!=="mine")return h;
+  var i=h.indexOf("<h2>Books I have borrowed</h2>"),j=h.indexOf("<h2>Borrow history</h2>");if(i<0||j<0)return h;
+  var l=loansOf(me);
+  return h.slice(0,i)+"<h2>Books I have borrowed</h2>"+(l.length?l.map(loanRow).join(""):'<div class="empty">None right now.</div>')+h.slice(j)};
+
+/* librarian: Returns tab */
+LT=function(){return[["books","Books"],["loans","Borrowers"],["fines","Fines"],["reqs","Requests ("+openReqs().length+")"],["ret","Returns ("+nPendingRet()+")"],["pick","Borrow requests ("+pickups.filter(function(x){return x.s==="pending"||x.s==="ready"}).length+")"],["dem","Demand"],["add","Add / import"],["stock","Stock-take"],["log","History"]]};
+function retCard(r){var x=loans.filter(function(l){return l.id===r.loan})[0]||{},pend=r.s==="pending",d=x.due?days(x.due):0;
+  var st=pend?(x.due?'<span class="badge '+(d<0?"no":"ok")+'">'+(d<0?"Overdue by "+(-d)+" day"+(d<-1?"s":"")+" · fine "+naira(-d*FINE):"Due "+fmt(x.due))+'</span>':""):'<span class="badge '+(r.s==="confirmed"?"ok":"no")+'">'+(r.s==="confirmed"?"Confirmed":"Not confirmed")+'</span>';
+  return'<div class="card lrow"><div class="hd"><div><h3>'+esc(x.title||"Book")+'</h3><div class="meta"><span>'+mlink(r.m)+'</span>'+(x.no?'<span>Copy '+esc(x.no)+'</span>':"")+'<span>Sent '+new Date(r.t).toLocaleString()+'</span></div></div>'+st+'</div>'+
+  (pend?'<div class="acts"><button class="b p" data-act="rconfirm" data-id="'+r.id+'">Confirm return</button><button class="b d" data-act="rreject" data-id="'+r.id+'">Not received</button></div>':(r.note?'<div class="meta" style="margin-top:10px">'+esc(r.note)+'</div>':""))+'</div>'}
+function retTab(){var p=retReqs.filter(function(r){return r.s==="pending"}),old=retReqs.filter(function(r){return r.s!=="pending"}).slice(0,10);
+  return'<h2 style="margin-top:0">Waiting for you</h2>'+(p.length?p.map(retCard).join(""):'<div class="empty">No return requests.</div>')+(old.length?'<h2>Recently decided</h2>'+old.map(retCard).join(""):"")}
+var _lib4=librarian;
+librarian=function(){
+  if(tab==="ret")return'<h1>Librarian desk</h1><p class="sub">Students tell the system they returned a book. Check it is physically there, then confirm.</p>'+tabs(LT())+retTab();
+  var o=_lib4();if(tab==="pick"||tab==="dem")return o;
+  return o.replace('<button class="tab" data-tab="pick">','<button class="tab" data-tab="ret">Returns ('+nPendingRet()+')</button><button class="tab" data-tab="pick">')};
+
+document.addEventListener("click",function(e){var t=e.target.closest("button"),a=t&&t.dataset.act;if(!a)return;
+  if(a==="rreq")dbRpc("request_return",{p_loan_id:t.dataset.loan}).then(function(){toast("Sent. The librarian will confirm when they see the book.")}).catch(er);
+  else if(a==="rconfirm")dbRpc("decide_return",{p_request_id:t.dataset.id,p_confirm:true,p_note:null}).then(function(){toast("Return confirmed and recorded")}).catch(er);
+  else if(a==="rreject"){var n=prompt("Why not confirmed? (optional, the student will see this)");if(n===null)return;dbRpc("decide_return",{p_request_id:t.dataset.id,p_confirm:false,p_note:n.trim()||null}).then(function(){toast("Marked as not returned")}).catch(er)}
+});
+
 render();
