@@ -222,4 +222,130 @@ document.addEventListener("click",function(e){var t=e.target.closest("button"),a
   else if(a==="rreject"){var n=prompt("Why not confirmed? (optional, the student will see this)");if(n===null)return;dbRpc("decide_return",{p_request_id:t.dataset.id,p_confirm:false,p_note:n.trim()||null}).then(function(){toast("Marked as not returned")}).catch(er)}
 });
 
+/* ===== v4: recommender, Telegram alerts, barcode scan desk ===== */
+var TG_BOT="LasulibraryBot"; /* Telegram bot username without @, e.g. LASULibraryBot */
+var mySet=null,recRows=null,recLogged=null,recFrom=null;
+var scMode="ret",scMat="",scShelf="",scSet={},scLog=[],camObj=null,camLast="",camT=0;
+
+/* ---- data: Telegram status + recommendations after every reload ---- */
+async function refreshSettings(){try{var r=await supabaseClient.rpc("my_telegram");if(!r.error&&r.data&&r.data.length){mySet=r.data[0];mySet._uid=authUser.id}}catch(e){}}
+var _load5=loadLibraryData;
+loadLibraryData=async function(){await _load5();
+  if(role==="student"&&authUser){
+    if(mySet&&mySet._uid!==authUser.id){mySet=null;recRows=null}
+    if(!mySet)await refreshSettings();
+    try{var rr=await supabaseClient.rpc("recommend_books",{p_limit:6});recRows=rr.error?[]:(rr.data||[])}catch(e){recRows=[]}
+    render()}};
+
+/* ---- Telegram notifications (sent by the 'telegram' edge function) ---- */
+function bookOfCopy(id){return books.filter(function(b){return b.copies.some(function(c){return c.id===id})})[0]}
+function bookByLabel(no){return books.filter(function(b){return b.copies.some(function(c){return c.no===no})})[0]}
+async function notifyBook(id,ev){try{var r=await supabaseClient.functions.invoke("telegram",{body:{action:"notify",event:ev,book_id:id}});if(!r.error&&r.data&&r.data.sent)toast("Telegram alerts sent: "+r.data.sent)}catch(e){console.warn(e)}}
+var _dbRpc=dbRpc;
+dbRpc=async function(name,args){var pre=null;
+  if(role==="lib"){
+    if(name==="return_book")pre=bookOfCopy(args.p_copy_id);
+    else if(name==="decide_return"&&args.p_confirm){var rq=retReqs.filter(function(r){return r.id===args.p_request_id})[0],ln=rq&&loans.filter(function(l){return l.id===rq.loan})[0];pre=ln&&bookByLabel(ln.no)}}
+  var out=await _dbRpc(name,args);
+  if(pre)notifyBook(pre.id,"returned");
+  return out};
+var _sb=saveBook;
+saveBook=async function(id,g){await _sb(id,g);
+  if(!id){var nb=books.filter(function(b){return b.title===g.title&&b.shelf===g.shelf})[0];if(nb)notifyBook(nb.id,"added")}};
+
+function tgCard(){if(!mySet)return"";
+  if(mySet.linked)return'<div class="card"><h3>Telegram alerts: on</h3><p class="meta" style="margin:0">You get a message when a book you reserved is ready, or when a book that matches your reading arrives.</p></div>';
+  return'<div class="card"><h3>Get alerts on Telegram</h3><p class="meta">Free. Tap Connect, press Start in Telegram, then come back and tap Done.</p><button class="b p" style="margin:0 8px 0 0" data-act="tgopen">Connect Telegram</button><button class="b" style="margin:0" data-act="tglink">Done, I pressed Start</button></div>'}
+
+/* ---- recommendations ---- */
+function recCard(b,r){return bookCard(b,null).replace(/<\/div>$/,'<div class="meta" style="margin-top:10px">'+esc(r.reason||"")+'</div></div>')}
+function showRecs(){var el=$("recs");if(!el)return;
+  if(q.trim()||!recRows||!recRows.length){el.innerHTML="";return}
+  var cards=recRows.map(function(r){var b=getB(r.book_id);return b?recCard(b,r):""}).join("");
+  el.innerHTML=cards?'<h2 style="margin-top:0">Recommended for you</h2><div class="grid">'+cards+'</div><h2>All books</h2>':"";
+  if(cards&&recLogged!==recRows){recLogged=recRows;logEv({action:"rec_shown",mode:"recommender",result_ids:recRows.map(function(r){return r.book_id})})}}
+document.addEventListener("input",function(e){if(e.target.id==="q")showRecs();else if(e.target.id==="scm")scMat=e.target.value});
+document.addEventListener("change",function(e){if(e.target.id==="scs")scShelf=e.target.value});
+document.addEventListener("click",function(e){var o=e.target.closest("[data-open]");if(o&&!e.target.closest("button"))recFrom=e.target.closest("#recs")?o.dataset.open:null;
+  var t=e.target.closest("button");if(t&&t.dataset.act==="rborrow"&&recFrom&&t.dataset.id===recFrom)logEv({action:"rec_request",clicked_book:recFrom,mode:"recommender"})});
+
+var _stu5=student;
+student=function(){var h=_stu5();
+  if(tab==="find")h=h.replace('<div id="list"></div>','<div id="recs"></div><div id="list"></div>');
+  if(tab==="mine")h=h.replace('<h2>My borrow requests</h2>',tgCard()+'<h2>My borrow requests</h2>');
+  return h};
+
+/* ---- librarian: recommender stats ---- */
+async function loadRecStats(){var el=$("rs");if(!el)return;
+  try{var r=await supabaseClient.from("search_events").select("action").in("action",["rec_shown","rec_request"]).limit(2000);if(r.error)throw r.error;
+    var s=0,n=0;r.data.forEach(function(x){if(x.action==="rec_shown")s++;else n++});
+    el.innerHTML='<div class="card"><h3>Recommender</h3><div class="meta"><span>'+s+' times shown</span><span>'+n+' borrow requests from a recommendation</span><span><b>'+(s?Math.round(n/s*100):0)+'% of times shown</b></span></div></div>'}
+  catch(x){el.innerHTML='<div class="empty">Recommender stats are not available for this account.</div>'}}
+var _dt2=demTab;
+demTab=function(){return _dt2()+'<h2>Recommender (consented logs)</h2><div id="rs"><div class="empty">Loading…</div></div>'};
+
+/* ---- librarian: barcode scan desk ---- */
+function shelves(){var s=[];books.forEach(function(b){if(b.shelf&&s.indexOf(b.shelf)<0)s.push(b.shelf)});return s.sort()}
+function findCopy(code){code=String(code).trim().toUpperCase();for(var i=0;i<books.length;i++){var c=books[i].copies.filter(function(x){return String(x.no).toUpperCase()===code})[0];if(c)return[books[i],c]}return null}
+function scLogHtml(){return scLog.map(function(t){return'<div class="card" style="padding:12px 16px;margin-bottom:8px">'+esc(t)+'</div>'}).join("")}
+function scNote(t){scLog.unshift(t);scLog=scLog.slice(0,30);var el=$("sclog");if(el)el.innerHTML=scLogHtml();var n=$("camn");if(n)n.textContent=t}
+async function handleScan(code){var f=findCopy(code);if(!f){scNote("✗ "+code+": no copy with this label");return}
+  var b=f[0],c=f[1];
+  try{
+    if(scMode==="ret"){if(c.st!=="borrowed"){scNote("• "+c.no+" ("+b.title+") is not marked as borrowed. Status: "+c.st);return}
+      await dbRpc("return_book",{p_copy_id:c.id,p_damaged:false,p_reason:null});scNote("✓ Returned "+c.no+" · "+b.title)}
+    else if(scMode==="iss"){if(!MAT.test(scMat.trim())){scNote("✗ Enter the student's 9-digit matric number first");return}
+      if(!isA(c)){scNote("✗ "+c.no+" cannot be issued. Status: "+c.st+(c.held?" (held for a student)":""));return}
+      await dbRpc("issue_book",{p_copy_id:c.id,p_student_matric:scMat.trim()});scNote("✓ Issued "+c.no+" · "+b.title+" to "+scMat.trim())}
+    else{scSet[c.no]=1;scNote("＋ Scanned "+c.no+" · "+b.title+" ("+Object.keys(scSet).length+" total)")}
+  }catch(x){scNote("✗ "+(x.message||"Failed"))}}
+async function finishAudit(){var sh=scShelf||shelves()[0];if(!sh){toast("No shelf selected");return}
+  var bs=books.filter(function(b){return b.shelf===sh}),miss=[],extra=[],exp=0,found=0;
+  bs.forEach(function(b){var cnt=0;
+    b.copies.forEach(function(c){var seen=!!scSet[c.no];if(c.st==="available"){exp++;if(seen){found++;cnt++}else miss.push(c.no)}else if(seen)extra.push(c.no+" (system says "+c.st+")")});
+    supabaseClient.rpc("record_stock_count",{p_book_id:b.id,p_counted_available:cnt,p_note:"Barcode shelf audit"}).then(function(){})});
+  Object.keys(scSet).forEach(function(no){var b=bookByLabel(no);if(b&&b.shelf!==sh)extra.push(no+" (belongs to shelf "+b.shelf+")")});
+  scLog=["Shelf "+sh+": expected "+exp+" on the shelf, found "+found+". "+(miss.length?"Missing: "+miss.join(", ")+". ":"Nothing missing. ")+(extra.length?"Not expected here: "+extra.join(", ")+".":"")];
+  scSet={};await loadLibraryData()}
+function scanTab(){
+  var chips=[["ret","Return"],["iss","Issue"],["aud","Shelf audit"]].map(function(x){return'<button class="chip'+(scMode===x[0]?" on":"")+'" data-sc="'+x[0]+'">'+x[1]+'</button>'}).join(""),extra="";
+  if(scMode==="iss")extra='<label for="scm">Student matric number</label><input id="scm" inputmode="numeric" maxlength="9" placeholder="9 digits" value="'+esc(scMat)+'">';
+  if(scMode==="aud"){var sh=shelves();if(!scShelf||sh.indexOf(scShelf)<0)scShelf=sh[0]||"";
+    extra='<label for="scs">Shelf being audited</label><select id="scs">'+sh.map(function(s){return'<option'+(s===scShelf?" selected":"")+'>'+esc(s)+'</option>'}).join("")+'</select>'}
+  return'<div class="card"><h3>Scan desk</h3><p class="meta">Click the box and scan with a handheld barcode scanner, or use the phone camera. You can also type a copy label and press Enter.</p><div class="row">'+chips+'</div>'+extra+'<label for="scin">Copy barcode</label><input id="scin" placeholder="e.g. CS-A1-02" autocomplete="off"><div><button class="b" data-act="scam">Use camera</button>'+(scMode==="aud"?'<button class="b p" data-act="afin">Finish audit</button>':"")+'<button class="b" data-act="plabels">Print barcode labels</button></div></div><div id="sclog">'+scLogHtml()+'</div>'}
+function printLabels(){var w=window.open("","_blank");if(!w){toast("Allow pop-ups to print labels");return}
+  var cells=[];books.forEach(function(b){b.copies.forEach(function(c){cells.push('<div class="l"><svg class="bc" jsbarcode-value="'+esc(c.no)+'" jsbarcode-format="CODE128" jsbarcode-height="38" jsbarcode-width="1.6" jsbarcode-fontSize="12" jsbarcode-margin="2"></svg><div class="t">'+esc(b.title.slice(0,38))+'</div></div>')})});
+  w.document.write('<!doctype html><title>Barcode labels</title><style>body{font-family:sans-serif;margin:12px}.g{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.l{border:1px dashed #999;padding:6px;text-align:center;break-inside:avoid}.t{font-size:10px;margin-top:2px}svg{max-width:100%}</style><div class="g">'+cells.join("")+'</div><script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js"><\/script><script>window.onload=function(){JsBarcode(".bc").init()}<\/script>');w.document.close()}
+function ensureCam(){if($("camov"))return;var d=document.createElement("div");d.id="camov";d.style.cssText="position:fixed;inset:0;background:rgba(20,35,48,.92);z-index:30;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px";
+  d.innerHTML='<div id="camr" style="width:100%;max-width:420px;background:#000;border-radius:12px;overflow:hidden"></div><div id="camn" style="color:#fff;font-size:.9rem;text-align:center;min-height:1.4em"></div><button class="b p" data-act="camclose" style="margin:0">Close camera</button>';document.body.appendChild(d)}
+async function startCam(){ensureCam();
+  if(!window.Html5Qrcode){await new Promise(function(res,rej){var s=document.createElement("script");s.src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js";s.onload=res;s.onerror=function(){rej(new Error("Could not load the camera scanner. Use a handheld scanner or type the label."))};document.head.appendChild(s)})}
+  $("camov").style.display="flex";camLast="";camT=0;
+  camObj=new Html5Qrcode("camr",{formatsToSupport:[Html5QrcodeSupportedFormats.CODE_128],verbose:false});
+  await camObj.start({facingMode:"environment"},{fps:10,qrbox:{width:300,height:110}},function(txt){var n=Date.now();if(txt===camLast&&n-camT<3000)return;camLast=txt;camT=n;handleScan(txt)})}
+async function stopCam(){try{if(camObj){await camObj.stop();camObj.clear()}}catch(e){}camObj=null;var o=$("camov");if(o)o.style.display="none"}
+
+LT=function(){return[["books","Books"],["scan","Scan desk"],["loans","Borrowers"],["fines","Fines"],["reqs","Requests ("+openReqs().length+")"],["ret","Returns ("+nPendingRet()+")"],["pick","Borrow requests ("+pickups.filter(function(x){return x.s==="pending"||x.s==="ready"}).length+")"],["dem","Demand"],["add","Add / import"],["stock","Stock-take"],["log","History"]]};
+var _lib5=librarian;
+librarian=function(){
+  if(tab==="scan")return'<h1>Librarian desk</h1><p class="sub">Scan copy barcodes to return, issue or audit a shelf.</p>'+tabs(LT())+scanTab();
+  var o=_lib5();if(tab==="ret"||tab==="pick"||tab==="dem")return o;
+  return o.replace('<button class="tab" data-tab="ret">','<button class="tab" data-tab="scan">Scan desk</button><button class="tab" data-tab="ret">')};
+
+var _render5=render;
+render=function(){_render5();
+  if(role==="student"&&tab==="find")showRecs();
+  if(role==="lib"&&tab==="dem"&&!prof)loadRecStats();
+  if(role==="lib"&&tab==="scan"){var i=$("scin");if(i&&document.activeElement!==i)i.focus()}};
+
+document.addEventListener("keydown",function(e){if(e.target.id==="scin"&&e.key==="Enter"){e.preventDefault();var v=e.target.value.trim();e.target.value="";if(v)handleScan(v)}});
+document.addEventListener("click",function(e){var t=e.target.closest("button");if(!t)return;var a=t.dataset.act;
+  if(t.dataset.sc){scMode=t.dataset.sc;scSet={};scLog=[];render();return}
+  if(a==="tgopen")window.open("https://t.me/"+TG_BOT+"?start="+encodeURIComponent(mySet?mySet.link_code:""),"_blank");
+  else if(a==="tglink")supabaseClient.functions.invoke("telegram",{body:{action:"link"}}).then(function(r){if(r.error)throw r.error;if(r.data&&r.data.linked){return refreshSettings().then(function(){render();toast("Telegram connected")})}toast("Not found yet. Open the bot chat, press Start, then tap Done again.")}).catch(er);
+  else if(a==="scam")startCam().catch(function(x){toast(x.message||"Camera unavailable")});
+  else if(a==="camclose")stopCam();
+  else if(a==="afin")finishAudit().catch(er);
+  else if(a==="plabels")printLabels()});
+
 render();
