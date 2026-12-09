@@ -254,7 +254,7 @@ saveBook=async function(id,g){await _sb(id,g);
   if(!id){var nb=books.filter(function(b){return b.title===g.title&&b.shelf===g.shelf})[0];if(nb)notifyBook(nb.id,"added")}};
 
 function tgCard(){if(!mySet)return"";
-  if(mySet.linked)return'<div class="card"><h3>Telegram: connected</h3><p class="meta" style="margin:0">'+(role==="lib"?"Send /help to the bot to manage the library from Telegram.":"You get a message when a book you reserved is ready, or when a book that matches your reading arrives.")+'</p></div>';
+  if(mySet.linked)return'<div class="card"><h3>Telegram: connected</h3><p class="meta" style="margin:0">'+(role==="lib"?"Open the bot and use the menu buttons to manage the library from Telegram.":"You get due-date reminders, and a message when a book you requested or reserved is ready. You can also search and request books in the bot.")+'</p></div>';
   return'<div class="card"><h3>Get alerts on Telegram</h3><p class="meta">Free. Tap Connect, press Start in Telegram, then come back and tap Done.</p><button class="b p" style="margin:0 8px 0 0" data-act="tgopen">Connect Telegram</button><button class="b" style="margin:0" data-act="tglink">Done, I pressed Start</button></div>'}
 
 /* ---- recommendations ---- */
@@ -348,5 +348,46 @@ document.addEventListener("click",function(e){var t=e.target.closest("button");i
   else if(a==="camclose")stopCam();
   else if(a==="afin")finishAudit().catch(er);
   else if(a==="plabels")printLabels()});
+
+/* ===== v5: Telegram for students ===== */
+
+/* 1. Connected card gets a Disconnect button */
+var _tgCard5=tgCard;
+tgCard=function(){
+  var h=_tgCard5();
+  if(mySet&&mySet.linked)h=h.replace('</p></div>','</p><button class="b" style="margin:10px 0 0" data-act="tgunlink">Disconnect Telegram</button></div>');
+  return h};
+
+/* 2. Students who have not linked yet see the Connect card at the top of "Find a book" */
+var _stu6=student;
+student=function(){var h=_stu6();
+  if(tab==="find"&&mySet&&!mySet.linked)h=h.replace('<div class="row"><button class="chip','<div style="margin-bottom:14px">'+tgCard()+'</div><div class="row"><button class="chip');
+  return h};
+
+/* 3. Disconnect */
+document.addEventListener("click",function(e){var t=e.target.closest("button");if(!t||t.dataset.act!=="tgunlink")return;
+  if(!confirm("Disconnect Telegram from your library account?"))return;
+  supabaseClient.functions.invoke("telegram",{body:{action:"unlink"}})
+    .then(function(r){if(r.error)throw r.error;return refreshSettings()})
+    .then(function(){render();toast("Telegram disconnected")}).catch(er)});
+
+/* 4. When the librarian acts in the web app, tell the student on Telegram too */
+var _dbRpc6=dbRpc;
+dbRpc=async function(name,args){var out=await _dbRpc6(name,args),ev=null;
+  if(role==="lib"){
+    if(name==="set_pickup_ready")ev={event:"pickup_ready",id:args.p_id};
+    else if(name==="decide_return")ev={event:"return_decided",id:args.p_request_id};
+    else if(name==="mark_fine_paid")ev={event:"fine_paid",id:args.p_fine_id};
+    else if(name==="handle_book_request")ev={event:"request_handled",id:args.p_request_id}}
+  if(ev)supabaseClient.functions.invoke("telegram",{body:Object.assign({action:"notify_user"},ev)}).catch(function(){});
+  return out};
+
+/* ===== v6: tell the librarian on Telegram when a student requests from the website ===== */
+var _dbRpc7=dbRpc;
+dbRpc=async function(name,args){var out=await _dbRpc7(name,args);
+  if(role==="student"){
+    var ev=name==="create_pickup"?"pickup":name==="create_book_request"?"book_request":null;
+    if(ev)supabaseClient.functions.invoke("telegram",{body:{action:"student_event",event:ev}}).catch(function(){})}
+  return out};
 
 render();
